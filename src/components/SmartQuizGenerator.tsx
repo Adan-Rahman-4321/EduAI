@@ -39,32 +39,56 @@ function MDBlock({ text, className }: { text: string; className?: string }) {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Answer matching helper
-// AI sometimes returns "B: 20 N", "B", "20 N", or the full option text.
-// We normalise both sides before comparing so a correct pick is never
-// marked wrong due to formatting differences.
+//
+// AI correct_answer can be any of these formats:
+//   "B: 20 N"  |  "B"  |  "20 N"  |  "b"  |  "option B"
+//
+// Strategy (in order, first match wins):
+//   1. Strip "A:" / "B." / "C) " prefix from BOTH sides, then exact compare
+//   2. If correct_answer is a single letter (A-D), compare it to the
+//      option's positional letter (A=idx 0, B=idx 1 …)
+//   3. If correct_answer is the full option text verbatim → exact match
+//
+// We deliberately avoid substring matching because short answers like
+// "B" or "12 N" can appear inside other options and cause false positives.
 // ─────────────────────────────────────────────────────────────────────────────
-function normalise(s: string): string {
-  return s
-    .trim()
-    .toLowerCase()
-    // strip leading "A:", "B.", "C) " etc.
-    .replace(/^[a-d][):.]\s*/i, '')
-    .replace(/\s+/g, ' ');
+function stripLabel(s: string): string {
+  return s.trim().toLowerCase().replace(/^[a-d][):.]\s*/i, '').replace(/\s+/g, ' ').trim();
 }
 
-function isMatch(option: string, correctAnswer: string): boolean {
+function isMatch(option: string, correctAnswer: string, optionIndex: number): boolean {
   if (!option || !correctAnswer) return false;
-  const o  = normalise(option);
-  const ca = normalise(correctAnswer);
-  // Exact match after normalisation
-  if (o === ca) return true;
-  // option contains the correct answer or vice-versa
-  if (o.includes(ca) || ca.includes(o)) return true;
+
+  const ca    = correctAnswer.trim();
+  const caLow = ca.toLowerCase();
+
+  // 1. Single-letter answer: "A" / "b" / "C"
+  const singleLetter = caLow.match(/^([a-d])$/);
+  if (singleLetter) {
+    const expectedIndex = singleLetter[1].charCodeAt(0) - 97; // 'a'=0, 'b'=1 …
+    return optionIndex === expectedIndex;
+  }
+
+  // 2. "Option A" / "option B" style
+  const optionWord = caLow.match(/^option\s+([a-d])$/);
+  if (optionWord) {
+    const expectedIndex = optionWord[1].charCodeAt(0) - 97;
+    return optionIndex === expectedIndex;
+  }
+
+  // 3. Strip label from both sides and exact-compare
+  const strippedOpt = stripLabel(option);
+  const strippedCA  = stripLabel(ca);
+  if (strippedOpt === strippedCA) return true;
+
+  // 4. Full verbatim match (no stripping)
+  if (option.trim() === ca) return true;
+
   return false;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR' }) {
+export default function SmartQuizGenerator({ language, onQuizComplete }: { language: 'EN' | 'UR'; onQuizComplete?: () => void }) {
   const isUrdu = language === 'UR';
 
   const [currentStep, setCurrentStep] = useState<'config' | 'quiz' | 'results'>('config');
@@ -147,12 +171,14 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
   };
 
   // ── Answer selection ───────────────────────────────────────────────────────
-  const handleAnswerSelect = (answer: string) => {
+  const handleAnswerSelect = (answer: string, optIdx: number) => {
     if (selectedAnswers[currentQuestionIndex] !== undefined) return; // already answered
 
-    const correct = isMatch(answer, questions[currentQuestionIndex]?.correct_answer);
-    setSelectedAnswers(prev => ({ ...prev, [currentQuestionIndex]: answer }));
-    if (correct) setScore(s => s + 1);
+    const correct = isMatch(answer, questions[currentQuestionIndex]?.correct_answer, optIdx);
+    const nextAnswers = { ...selectedAnswers, [currentQuestionIndex]: answer };
+    setSelectedAnswers(nextAnswers);
+    const nextScore = correct ? score + 1 : score;
+    if (correct) setScore(nextScore);
     setShowExplanation(true);
   };
 
@@ -162,16 +188,22 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
     if (currentQuestionIndex < questions.length - 1) {
       setCurrentQuestionIndex(i => i + 1);
     } else {
-      finishQuiz();
+      // Recount from selectedAnswers to avoid any stale state
+      const finalScore = questions.reduce((acc, q, idx) => {
+        const ans    = selectedAnswers[idx] ?? '';
+        const optIdx = q.options.indexOf(ans);
+        return acc + (isMatch(ans, q.correct_answer, optIdx) ? 1 : 0);
+      }, 0);
+      finishQuiz(finalScore);
     }
   };
 
   // ── Save result + update progress ─────────────────────────────────────────
-  const finishQuiz = async () => {
+  const finishQuiz = async (finalScore: number) => {
     setCurrentStep('results');
+    setScore(finalScore); // sync display score with recount
 
-    const finalScore = score; // captured before async
-    const total      = questions.length;
+    const total = questions.length;
 
     try {
       const headers = await authHeaders();
@@ -214,6 +246,9 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
           total_questions:    total,
         }),
       }).catch(() => {});
+
+      // Notify parent (StudentTabs) so dashboard re-fetches
+      onQuizComplete?.();
 
     } catch (e) {
       console.warn('[Quiz] finishQuiz save error:', e);
@@ -351,31 +386,29 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
           {/* Options */}
           <div className="flex flex-col gap-3">
             {currentQuestion.options.map((opt, idx) => {
-              const label     = String.fromCharCode(65 + idx);
+              const label      = String.fromCharCode(65 + idx);
               const isSelected = selectedAnswer === opt;
-              const correct    = isMatch(opt, currentQuestion.correct_answer);
+              const correct    = isMatch(opt, currentQuestion.correct_answer, idx);
               const answered   = selectedAnswer !== undefined;
 
-              let style = 'border-slate-700/50 bg-slate-800/30 hover:bg-slate-700/50 hover:border-sky-500/40';
-              if (answered && correct)                      style = 'border-emerald-500/60 bg-emerald-900/20';
-              else if (answered && isSelected && !correct)  style = 'border-red-500/60 bg-red-900/20';
+              let rowStyle = 'border-slate-700/50 bg-slate-800/30 hover:bg-slate-700/50 hover:border-sky-500/40';
+              if (answered && correct)                     rowStyle = 'border-emerald-500/60 bg-emerald-900/20';
+              else if (answered && isSelected && !correct) rowStyle = 'border-red-500/60 bg-red-900/20';
+
+              // Badge inside the option button
+              let badgeStyle = 'bg-slate-900 text-slate-400';
+              if (answered && correct)                     badgeStyle = 'bg-emerald-500 text-white';
+              else if (answered && isSelected && !correct) badgeStyle = 'bg-red-500 text-white';
+              else if (isSelected)                         badgeStyle = 'bg-sky-500 text-white';
 
               return (
                 <button
                   key={idx}
-                  onClick={() => handleAnswerSelect(opt)}
+                  onClick={() => handleAnswerSelect(opt, idx)}
                   disabled={answered}
-                  className={`w-full p-4 rounded-xl border transition-all flex items-center gap-4 text-left ${style} ${answered ? 'cursor-default' : 'cursor-pointer'}`}
+                  className={`w-full p-4 rounded-xl border transition-all flex items-center gap-4 text-left ${rowStyle} ${answered ? 'cursor-default' : 'cursor-pointer'}`}
                 >
-                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm shrink-0 transition-colors ${
-                    answered && correct
-                      ? 'bg-emerald-500 text-white'
-                      : answered && isSelected && !correct
-                      ? 'bg-red-500 text-white'
-                      : isSelected
-                      ? 'bg-sky-500 text-white'
-                      : 'bg-slate-900 text-slate-400'
-                  }`}>
+                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm shrink-0 transition-colors ${badgeStyle}`}>
                     {answered && correct
                       ? <CheckCircle2 className="w-4 h-4" />
                       : answered && isSelected && !correct
@@ -452,8 +485,9 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
           {/* Per-question review */}
           <div className="w-full max-h-64 overflow-y-auto space-y-2 mb-6">
             {questions.map((q, idx) => {
-              const userAns  = selectedAnswers[idx];
-              const correct  = isMatch(userAns ?? '', q.correct_answer);
+              const userAns  = selectedAnswers[idx] ?? '';
+              const optIdx   = q.options.indexOf(userAns);
+              const correct  = isMatch(userAns, q.correct_answer, optIdx);
               return (
                 <div
                   key={idx}
@@ -465,7 +499,7 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
                 >
                   {correct
                     ? <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                    : <XCircle     className="w-4 h-4 text-red-400     shrink-0 mt-0.5" />}
+                    : <XCircle      className="w-4 h-4 text-red-400     shrink-0 mt-0.5" />}
                   <div className="min-w-0">
                     <p className="text-slate-300 truncate"><MD text={q.question} /></p>
                     {!correct && (

@@ -41,7 +41,7 @@ function scoreColor(pct: number) {
   return '#ef4444';
 }
 
-export default function StudentDashboard({ language }: { language: 'EN' | 'UR' }) {
+export default function StudentDashboard({ language, refreshKey }: { language: 'EN' | 'UR'; refreshKey?: number }) {
   const isUrdu = language === 'UR';
   const { profile } = useUserProfile();
   const displayName = profile?.full_name || (isUrdu ? 'طالب علم' : 'Student');
@@ -56,6 +56,7 @@ export default function StudentDashboard({ language }: { language: 'EN' | 'UR' }
   // ── Fetch real dashboard data ─────────────────────────────────────────────
   useEffect(() => {
     let mounted = true;
+    setLoading(true);
     async function load() {
       try {
         const user = auth.currentUser;
@@ -84,7 +85,7 @@ export default function StudentDashboard({ language }: { language: 'EN' | 'UR' }
     }
     load();
     return () => { mounted = false; };
-  }, []);
+  }, [refreshKey]); // re-fetch whenever refreshKey changes
 
   // ── Generate tomorrow's plan ───────────────────────────────────────────────
   const handleGeneratePlan = async () => {
