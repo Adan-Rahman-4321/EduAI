@@ -1,9 +1,13 @@
 'use client';
 
 import { useState } from 'react';
-import { Target, CheckCircle2, XCircle, BrainCircuit, Activity, Loader2, RefreshCw, ChevronRight } from 'lucide-react';
+import {
+  Target, CheckCircle2, XCircle, BrainCircuit,
+  Activity, Loader2, RefreshCw, ChevronRight,
+} from 'lucide-react';
 import toast from 'react-hot-toast';
 import { renderInlineMarkdown, renderMarkdown } from '@/lib/markdown';
+import { auth } from '@/lib/firebase/config';
 
 interface QuizQuestion {
   question: string;
@@ -13,7 +17,7 @@ interface QuizQuestion {
   difficulty: string;
 }
 
-/** Small wrapper — renders inline markdown safely */
+/** Inline markdown span */
 function MD({ text, className }: { text: string; className?: string }) {
   return (
     <span
@@ -23,7 +27,7 @@ function MD({ text, className }: { text: string; className?: string }) {
   );
 }
 
-/** Block markdown for explanations */
+/** Block markdown div */
 function MDBlock({ text, className }: { text: string; className?: string }) {
   return (
     <div
@@ -33,22 +37,59 @@ function MDBlock({ text, className }: { text: string; className?: string }) {
   );
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Answer matching helper
+// AI sometimes returns "B: 20 N", "B", "20 N", or the full option text.
+// We normalise both sides before comparing so a correct pick is never
+// marked wrong due to formatting differences.
+// ─────────────────────────────────────────────────────────────────────────────
+function normalise(s: string): string {
+  return s
+    .trim()
+    .toLowerCase()
+    // strip leading "A:", "B.", "C) " etc.
+    .replace(/^[a-d][):.]\s*/i, '')
+    .replace(/\s+/g, ' ');
+}
+
+function isMatch(option: string, correctAnswer: string): boolean {
+  if (!option || !correctAnswer) return false;
+  const o  = normalise(option);
+  const ca = normalise(correctAnswer);
+  // Exact match after normalisation
+  if (o === ca) return true;
+  // option contains the correct answer or vice-versa
+  if (o.includes(ca) || ca.includes(o)) return true;
+  return false;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR' }) {
   const isUrdu = language === 'UR';
 
   const [currentStep, setCurrentStep] = useState<'config' | 'quiz' | 'results'>('config');
-  const [subject, setSubject] = useState('Physics');
-  const [topic, setTopic] = useState('');
-  const [difficulty, setDifficulty] = useState('medium');
+  const [subject, setSubject]         = useState('Physics');
+  const [topic, setTopic]             = useState('');
+  const [difficulty, setDifficulty]   = useState('medium');
   const [questionCount, setQuestionCount] = useState(10);
-  const [isGenerating, setIsGenerating] = useState(false);
+  const [isGenerating, setIsGenerating]   = useState(false);
 
-  const [questions, setQuestions] = useState<QuizQuestion[]>([]);
+  const [questions, setQuestions]               = useState<QuizQuestion[]>([]);
+  const [savedQuizId, setSavedQuizId]           = useState<string | null>(null);
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
-  const [selectedAnswers, setSelectedAnswers] = useState<Record<number, string>>({});
-  const [showExplanation, setShowExplanation] = useState(false);
-  const [score, setScore] = useState(0);
+  const [selectedAnswers, setSelectedAnswers]   = useState<Record<number, string>>({});
+  const [showExplanation, setShowExplanation]   = useState(false);
+  const [score, setScore]                       = useState(0);
 
+  // ── Auth helper ────────────────────────────────────────────────────────────
+  async function authHeaders(): Promise<Record<string, string>> {
+    const user = auth.currentUser;
+    if (!user) return { 'Content-Type': 'application/json' };
+    const token = await user.getIdToken();
+    return { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
+  }
+
+  // ── Generate quiz ──────────────────────────────────────────────────────────
   const generateQuiz = async () => {
     if (!topic.trim()) {
       toast.error(isUrdu ? 'براہ کرم موضوع درج کریں' : 'Please enter a topic');
@@ -56,33 +97,44 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
     }
     setIsGenerating(true);
     try {
+      const user    = auth.currentUser;
+      const headers = await authHeaders();
+
       const res = await fetch('/api/quizzes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        method:  'POST',
+        headers,
         body: JSON.stringify({
-          generate: true,
-          student_id: 'demo-student',
+          generate:      true,
+          student_id:    user?.uid ?? 'demo-student',
           subject,
           topic,
           questionCount,
           difficulty,
-          questionType: 'mcq',
+          questionType:  'mcq',
           language,
         }),
       });
+
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || 'Quiz generation failed');
       }
+
       const data = await res.json();
+
       if (data.questions && data.questions.length > 0) {
         setQuestions(data.questions);
+        setSavedQuizId(data.quiz_id ?? null);
         setCurrentQuestionIndex(0);
         setSelectedAnswers({});
         setShowExplanation(false);
         setScore(0);
         setCurrentStep('quiz');
-        toast.success(isUrdu ? `${data.questions.length} سوالات تیار!` : `${data.questions.length} questions ready!`);
+        toast.success(
+          isUrdu
+            ? `${data.questions.length} سوالات تیار!`
+            : `${data.questions.length} questions ready!`
+        );
       } else {
         throw new Error('No questions returned');
       }
@@ -94,27 +146,87 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
     }
   };
 
+  // ── Answer selection ───────────────────────────────────────────────────────
   const handleAnswerSelect = (answer: string) => {
     if (selectedAnswers[currentQuestionIndex] !== undefined) return; // already answered
-    const isCorrect = answer === questions[currentQuestionIndex]?.correct_answer;
+
+    const correct = isMatch(answer, questions[currentQuestionIndex]?.correct_answer);
     setSelectedAnswers(prev => ({ ...prev, [currentQuestionIndex]: answer }));
-    if (isCorrect) setScore(s => s + 1);
+    if (correct) setScore(s => s + 1);
     setShowExplanation(true);
   };
 
+  // ── Next question / finish ─────────────────────────────────────────────────
   const handleNext = () => {
     setShowExplanation(false);
     if (currentQuestionIndex < questions.length - 1) {
       setCurrentQuestionIndex(i => i + 1);
     } else {
-      setCurrentStep('results');
+      finishQuiz();
     }
   };
 
-  const currentQuestion = questions[currentQuestionIndex];
-  const selectedAnswer = selectedAnswers[currentQuestionIndex];
+  // ── Save result + update progress ─────────────────────────────────────────
+  const finishQuiz = async () => {
+    setCurrentStep('results');
 
-  /* ── Config ── */
+    const finalScore = score; // captured before async
+    const total      = questions.length;
+
+    try {
+      const headers = await authHeaders();
+      const user    = auth.currentUser;
+      if (!user) return;
+
+      // 1. PATCH quiz record with final score (if we got an id back)
+      if (savedQuizId) {
+        await fetch('/api/quizzes', {
+          method:  'PATCH',
+          headers,
+          body:    JSON.stringify({ id: savedQuizId, score: finalScore }),
+        }).catch(() => {});
+      }
+
+      // 2. POST a new quiz record with score (covers the generate-and-forget path)
+      await fetch('/api/quizzes', {
+        method:  'POST',
+        headers,
+        body: JSON.stringify({
+          student_id:      user.uid,
+          subject,
+          topic,
+          content:         JSON.stringify(questions),
+          score:           finalScore,
+          total_questions: total,
+        }),
+      }).catch(() => {});
+
+      // 3. POST progress update so the dashboard mastery chart refreshes
+      const pct = total > 0 ? Math.round((finalScore / total) * 100) : 0;
+      await fetch('/api/progress', {
+        method:  'POST',
+        headers,
+        body: JSON.stringify({
+          subject,
+          topic,
+          mastery_percentage: pct,
+          score:              finalScore,
+          total_questions:    total,
+        }),
+      }).catch(() => {});
+
+    } catch (e) {
+      console.warn('[Quiz] finishQuiz save error:', e);
+    }
+  };
+
+  // ── Derived ───────────────────────────────────────────────────────────────
+  const currentQuestion = questions[currentQuestionIndex];
+  const selectedAnswer  = selectedAnswers[currentQuestionIndex];
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // VIEW: Config
+  // ─────────────────────────────────────────────────────────────────────────
   if (currentStep === 'config') {
     return (
       <div className="flex flex-col h-full items-center justify-center p-4">
@@ -136,15 +248,12 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
               <h4 className="font-semibold text-slate-200 mb-2">{isUrdu ? 'مضمون' : 'Subject'}</h4>
               <select
                 value={subject}
-                onChange={(e) => setSubject(e.target.value)}
+                onChange={e => setSubject(e.target.value)}
                 className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-sm text-slate-300 focus:outline-none focus:border-sky-500"
               >
-                <option>Physics</option>
-                <option>Mathematics</option>
-                <option>Chemistry</option>
-                <option>Biology</option>
-                <option>Urdu</option>
-                <option>English</option>
+                {['Physics','Mathematics','Chemistry','Biology','Urdu','English'].map(s => (
+                  <option key={s}>{s}</option>
+                ))}
               </select>
             </div>
 
@@ -153,8 +262,8 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
               <input
                 type="text"
                 value={topic}
-                onChange={(e) => setTopic(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && generateQuiz()}
+                onChange={e => setTopic(e.target.value)}
+                onKeyDown={e => e.key === 'Enter' && generateQuiz()}
                 placeholder={isUrdu ? 'مثال: نیوٹن کے قوانین' : "e.g., Newton's Laws"}
                 className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-sm text-slate-300 focus:outline-none focus:border-sky-500 placeholder:text-slate-600"
               />
@@ -165,7 +274,7 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
                 <h4 className="font-semibold text-slate-200 mb-2">{isUrdu ? 'دشواری' : 'Difficulty'}</h4>
                 <select
                   value={difficulty}
-                  onChange={(e) => setDifficulty(e.target.value)}
+                  onChange={e => setDifficulty(e.target.value)}
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-sm text-slate-300 focus:outline-none focus:border-sky-500"
                 >
                   <option value="easy">{isUrdu ? 'آسان' : 'Easy'}</option>
@@ -177,10 +286,10 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
                 <h4 className="font-semibold text-slate-200 mb-2">{isUrdu ? 'سوالات' : 'Questions'}</h4>
                 <input
                   type="number"
-                  min="5"
+                  min="3"
                   max="20"
                   value={questionCount}
-                  onChange={(e) => setQuestionCount(parseInt(e.target.value) || 10)}
+                  onChange={e => setQuestionCount(parseInt(e.target.value) || 10)}
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-sm text-slate-300 focus:outline-none focus:border-sky-500"
                 />
               </div>
@@ -203,9 +312,11 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
     );
   }
 
-  /* ── Quiz ── */
+  // ─────────────────────────────────────────────────────────────────────────
+  // VIEW: Quiz
+  // ─────────────────────────────────────────────────────────────────────────
   if (currentStep === 'quiz' && currentQuestion) {
-    const progress = ((currentQuestionIndex) / questions.length) * 100;
+    const progress = (currentQuestionIndex / questions.length) * 100;
 
     return (
       <div className="flex flex-col h-full p-4 animate-in fade-in duration-300">
@@ -221,7 +332,9 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
           <div className="flex items-center gap-2 text-slate-400 text-sm">
             <span className="font-mono font-bold text-sky-400">{currentQuestionIndex + 1}</span>
             <span>/ {questions.length}</span>
-            <span className="ml-2 px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-xs capitalize">{currentQuestion.difficulty}</span>
+            <span className="ml-2 px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-xs capitalize">
+              {currentQuestion.difficulty}
+            </span>
           </div>
           <div className="flex items-center gap-1.5 text-xs text-emerald-400 font-medium">
             <Activity className="w-3.5 h-3.5" />
@@ -238,14 +351,14 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
           {/* Options */}
           <div className="flex flex-col gap-3">
             {currentQuestion.options.map((opt, idx) => {
-              const label = String.fromCharCode(65 + idx);
+              const label     = String.fromCharCode(65 + idx);
               const isSelected = selectedAnswer === opt;
-              const isCorrect = opt === currentQuestion.correct_answer;
-              const answered = selectedAnswer !== undefined;
+              const correct    = isMatch(opt, currentQuestion.correct_answer);
+              const answered   = selectedAnswer !== undefined;
 
               let style = 'border-slate-700/50 bg-slate-800/30 hover:bg-slate-700/50 hover:border-sky-500/40';
-              if (answered && isCorrect)  style = 'border-emerald-500/60 bg-emerald-900/20';
-              else if (answered && isSelected) style = 'border-red-500/60 bg-red-900/20';
+              if (answered && correct)                      style = 'border-emerald-500/60 bg-emerald-900/20';
+              else if (answered && isSelected && !correct)  style = 'border-red-500/60 bg-red-900/20';
 
               return (
                 <button
@@ -255,12 +368,19 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
                   className={`w-full p-4 rounded-xl border transition-all flex items-center gap-4 text-left ${style} ${answered ? 'cursor-default' : 'cursor-pointer'}`}
                 >
                   <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm shrink-0 transition-colors ${
-                    answered && isCorrect ? 'bg-emerald-500 text-white'
-                    : answered && isSelected ? 'bg-red-500 text-white'
-                    : isSelected ? 'bg-sky-500 text-white'
-                    : 'bg-slate-900 text-slate-400'
+                    answered && correct
+                      ? 'bg-emerald-500 text-white'
+                      : answered && isSelected && !correct
+                      ? 'bg-red-500 text-white'
+                      : isSelected
+                      ? 'bg-sky-500 text-white'
+                      : 'bg-slate-900 text-slate-400'
                   }`}>
-                    {answered && isCorrect ? <CheckCircle2 className="w-4 h-4" /> : answered && isSelected ? <XCircle className="w-4 h-4" /> : label}
+                    {answered && correct
+                      ? <CheckCircle2 className="w-4 h-4" />
+                      : answered && isSelected && !correct
+                      ? <XCircle className="w-4 h-4" />
+                      : label}
                   </div>
                   <span className={`text-slate-200 text-sm leading-relaxed ${isUrdu ? 'font-urdu' : ''}`}>
                     <MD text={opt} />
@@ -284,7 +404,7 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
           )}
         </div>
 
-        {/* Next button — shown after answering */}
+        {/* Next / Finish button */}
         {selectedAnswer !== undefined && (
           <div className="mt-4 flex justify-end">
             <button
@@ -302,15 +422,21 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
     );
   }
 
-  /* ── Results ── */
+  // ─────────────────────────────────────────────────────────────────────────
+  // VIEW: Results
+  // ─────────────────────────────────────────────────────────────────────────
   if (currentStep === 'results') {
-    const pct = questions.length > 0 ? Math.round((score / questions.length) * 100) : 0;
-    const color = pct >= 70 ? 'border-emerald-500 shadow-emerald-500/20' : pct >= 50 ? 'border-yellow-500 shadow-yellow-500/20' : 'border-red-500 shadow-red-500/20';
+    const pct   = questions.length > 0 ? Math.round((score / questions.length) * 100) : 0;
+    const ring  = pct >= 70
+      ? 'border-emerald-500 shadow-emerald-500/20'
+      : pct >= 50
+      ? 'border-yellow-500 shadow-yellow-500/20'
+      : 'border-red-500 shadow-red-500/20';
 
     return (
       <div className="flex flex-col h-full items-center justify-center p-4">
         <div className="w-full max-w-2xl glass-card p-8 flex flex-col items-center animate-in slide-in-from-bottom-8 duration-500">
-          <div className={`w-28 h-28 rounded-full bg-slate-900 border-[6px] flex items-center justify-center shadow-xl mb-6 ${color}`}>
+          <div className={`w-28 h-28 rounded-full bg-slate-900 border-[6px] flex items-center justify-center shadow-xl mb-6 ${ring}`}>
             <span className="text-3xl font-bold text-white">{pct}%</span>
           </div>
 
@@ -320,24 +446,32 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
           <p className={`text-slate-400 mb-6 text-center ${isUrdu ? 'font-urdu' : ''}`}>
             {isUrdu
               ? `آپ نے ${questions.length} میں سے ${score} سوالات صحیح کیے۔`
-              : `You scored ${score} out of ${questions.length} questions correctly.`}
+              : `You scored ${score} out of ${questions.length} correctly.`}
           </p>
 
           {/* Per-question review */}
           <div className="w-full max-h-64 overflow-y-auto space-y-2 mb-6">
             {questions.map((q, idx) => {
-              const userAns = selectedAnswers[idx];
-              const correct = userAns === q.correct_answer;
+              const userAns  = selectedAnswers[idx];
+              const correct  = isMatch(userAns ?? '', q.correct_answer);
               return (
-                <div key={idx} className={`flex items-start gap-3 p-3 rounded-lg border text-sm ${correct ? 'border-emerald-500/30 bg-emerald-900/10' : 'border-red-500/30 bg-red-900/10'}`}>
+                <div
+                  key={idx}
+                  className={`flex items-start gap-3 p-3 rounded-lg border text-sm ${
+                    correct
+                      ? 'border-emerald-500/30 bg-emerald-900/10'
+                      : 'border-red-500/30 bg-red-900/10'
+                  }`}
+                >
                   {correct
                     ? <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                    : <XCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />}
+                    : <XCircle     className="w-4 h-4 text-red-400     shrink-0 mt-0.5" />}
                   <div className="min-w-0">
                     <p className="text-slate-300 truncate"><MD text={q.question} /></p>
                     {!correct && (
                       <p className="text-xs text-emerald-400 mt-0.5">
-                        {isUrdu ? 'درست جواب:' : 'Correct:'} <MD text={q.correct_answer} />
+                        {isUrdu ? 'درست جواب:' : 'Correct:'}{' '}
+                        <MD text={q.correct_answer} />
                       </p>
                     )}
                   </div>
@@ -348,7 +482,7 @@ export default function SmartQuizGenerator({ language }: { language: 'EN' | 'UR'
 
           <div className="flex gap-3">
             <button
-              onClick={() => { setCurrentStep('config'); }}
+              onClick={() => setCurrentStep('config')}
               className="px-6 py-2.5 rounded-full bg-slate-700 hover:bg-slate-600 text-white font-medium transition-colors"
             >
               {isUrdu ? 'ترتیبات' : 'Back to Config'}
