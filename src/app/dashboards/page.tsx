@@ -1,20 +1,21 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { auth } from "@/lib/firebase/config";
 import { onAuthStateChanged, signOut } from "firebase/auth";
-import { Settings, X, LogOut, User } from "lucide-react";
+import { Settings, X, LogOut, User, Mail, Shield } from "lucide-react";
 import AdminDashboard from "@/components/dashboards/AdminDashboard";
 import TeacherDashboard from "@/components/dashboards/TeacherDashboard";
 import ParentDashboard from "@/components/dashboards/ParentDashboard";
 import StudentTabs from "@/components/StudentTabs";
 import Sidebar from "@/components/Sidebar";
+import { useUserProfile } from "@/hooks/useUserProfile";
 
 type UserRole = "admin" | "teacher" | "student" | "parent";
 
 // ── Inline Settings Modal ────────────────────────────────────────────────────
-function SettingsModal({ onClose, language }: { onClose: () => void; language: "EN" | "UR" }) {
+function SettingsModal({ onClose, language, onViewProfile }: { onClose: () => void; language: "EN" | "UR"; onViewProfile?: () => void }) {
   const isUrdu = language === "UR";
   const [darkMode, setDarkMode] = useState(true);
   const [aiVoice, setAiVoice] = useState(false);
@@ -73,7 +74,10 @@ function SettingsModal({ onClose, language }: { onClose: () => void; language: "
           </div>
 
           {/* Profile */}
-          <button className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg bg-slate-800/50 hover:bg-slate-800 text-slate-300 hover:text-white transition-colors text-sm">
+          <button
+            onClick={() => { onClose(); if (onViewProfile) onViewProfile(); }}
+            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg bg-slate-800/50 hover:bg-slate-800 text-slate-300 hover:text-white transition-colors text-sm"
+          >
             <User className="w-4 h-4" />
             {isUrdu ? "پروفائل دیکھیں" : "View Profile"}
           </button>
@@ -111,6 +115,10 @@ export default function DashboardsPage() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [activeSection, setActiveSection] = useState<string>("dashboard");
   const [showSettings, setShowSettings] = useState(false);
+  const [showProfileModal, setShowProfileModal] = useState(false);
+
+  // User profile from Supabase
+  const { profile } = useUserProfile();
 
   // Hash-based navigation
   useEffect(() => {
@@ -213,12 +221,24 @@ export default function DashboardsPage() {
             >
               <Settings className="w-5 h-5" />
             </button>
+
+            {/* Profile avatar button */}
+            <button
+              onClick={() => setShowProfileModal(true)}
+              className="w-8 h-8 rounded-full bg-gradient-to-br from-sky-500 to-blue-600 flex items-center justify-center text-xs font-bold text-white hover:opacity-90 transition-opacity"
+              aria-label="View Profile"
+              title="View Profile"
+            >
+              {profile?.full_name
+                ? profile.full_name.split(" ").map((n: string) => n[0]).join("").substring(0, 2).toUpperCase()
+                : (role?.substring(0, 2).toUpperCase() || "US")}
+            </button>
           </div>
         </header>
 
         {/* Page content */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-y-auto">
-          <div className="max-w-7xl mx-auto w-full h-full">
+          <div className="max-w-7xl mx-auto w-full">
             {role === "admin" && <AdminDashboard />}
             {role === "teacher" && <TeacherDashboard language={language} />}
             {role === "student" && <StudentTabs language={language} activeSection={activeSection} />}
@@ -228,7 +248,85 @@ export default function DashboardsPage() {
       </div>
 
       {/* Settings Modal */}
-      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} language={language} />}
+      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} language={language} onViewProfile={() => setShowProfileModal(true)} />}
+
+      {/* Profile Modal */}
+      {showProfileModal && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200"
+          onMouseDown={(e) => { if (e.target === e.currentTarget) setShowProfileModal(false); }}
+        >
+          <div className="bg-slate-900 border border-slate-700/50 rounded-2xl w-full max-w-sm shadow-2xl animate-in zoom-in-95 duration-200 overflow-hidden">
+            {/* Header */}
+            <div className="relative bg-gradient-to-br from-sky-600/30 to-blue-600/20 px-6 pt-6 pb-10 border-b border-slate-700/50">
+              <button
+                onClick={() => setShowProfileModal(false)}
+                className="absolute top-4 right-4 p-1.5 text-slate-400 hover:text-white hover:bg-slate-700 rounded-lg transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <div className="flex flex-col items-center gap-3">
+                <div className="w-16 h-16 rounded-full bg-gradient-to-br from-sky-500 to-blue-600 flex items-center justify-center text-2xl font-bold text-white shadow-lg shadow-sky-500/30">
+                  {profile?.full_name
+                    ? profile.full_name.split(" ").map((n: string) => n[0]).join("").substring(0, 2).toUpperCase()
+                    : (auth.currentUser?.displayName || auth.currentUser?.email || "U").substring(0, 2).toUpperCase()}
+                </div>
+                <div className="text-center">
+                  <h3 className="text-lg font-bold text-white">{profile?.full_name || auth.currentUser?.displayName || "User"}</h3>
+                  <p className="text-sm text-slate-400 mt-0.5">{profile?.email || auth.currentUser?.email || "—"}</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Profile Details */}
+            <div className="px-6 py-5 -mt-4">
+              <div className="bg-slate-800/60 rounded-xl border border-slate-700/50 divide-y divide-slate-700/50 overflow-hidden">
+                <div className="flex items-center gap-3 px-4 py-3">
+                  <User className="w-4 h-4 text-sky-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs text-slate-500">Full Name</p>
+                    <p className="text-sm font-medium text-slate-200 truncate">{profile?.full_name || auth.currentUser?.displayName || "—"}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 px-4 py-3">
+                  <Mail className="w-4 h-4 text-sky-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs text-slate-500">Email</p>
+                    <p className="text-sm font-medium text-slate-200 truncate">{profile?.email || auth.currentUser?.email || "—"}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 px-4 py-3">
+                  <Shield className="w-4 h-4 text-sky-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs text-slate-500">Role</p>
+                    <p className="text-sm font-medium capitalize text-slate-200">{role || profile?.role || "student"}</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="px-6 pb-5 flex gap-3">
+              <button
+                onClick={() => setShowProfileModal(false)}
+                className="flex-1 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg font-medium transition-colors text-sm border border-slate-700"
+              >
+                Close
+              </button>
+              <button
+                onClick={async () => {
+                  setShowProfileModal(false);
+                  try { await signOut(auth); } catch {}
+                  router.push("/auth");
+                }}
+                className="flex-1 py-2.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 rounded-lg font-medium transition-colors text-sm border border-red-500/20 flex items-center justify-center gap-2"
+              >
+                <LogOut className="w-4 h-4" /> Log Out
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

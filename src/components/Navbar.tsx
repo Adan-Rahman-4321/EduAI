@@ -1,8 +1,9 @@
-import { Bot, Bell, Settings, Menu, LogOut, User, CheckCircle2, X } from "lucide-react";
+import { Bot, Bell, Settings, Menu, LogOut, User, CheckCircle2, X, Mail, Shield } from "lucide-react";
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { auth } from "@/lib/firebase/config";
 import { signOut, onAuthStateChanged } from "firebase/auth";
+import { useUserProfile } from "@/hooks/useUserProfile";
 
 interface NavbarProps {
   onMenuToggle?: () => void;
@@ -17,6 +18,7 @@ export default function Navbar({ onMenuToggle, language, setLanguage }: NavbarPr
   const [showProfile, setShowProfile] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showProfileModal, setShowProfileModal] = useState(false);
 
   // Settings toggle states
   const [darkMode, setDarkMode] = useState(true);
@@ -26,7 +28,8 @@ export default function Navbar({ onMenuToggle, language, setLanguage }: NavbarPr
   const profileRef = useRef<HTMLDivElement>(null);
   const notificationsRef = useRef<HTMLDivElement>(null);
   
-  // User state
+  // User state from Firebase + Supabase profile
+  const { profile } = useUserProfile();
   const [userName, setUserName] = useState("Guest");
   const [userInitials, setUserInitials] = useState("GU");
   const [userEmail, setUserEmail] = useState("");
@@ -34,7 +37,8 @@ export default function Navbar({ onMenuToggle, language, setLanguage }: NavbarPr
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       if (user) {
-        const name = user.displayName || user.email?.split("@")[0] || "User";
+        // Use Supabase profile name if available, otherwise Firebase display name
+        const name = profile?.full_name || user.displayName || user.email?.split("@")[0] || "User";
         setUserName(name);
         const initials = name
           .split(" ")
@@ -51,7 +55,7 @@ export default function Navbar({ onMenuToggle, language, setLanguage }: NavbarPr
       }
     });
     return () => unsubscribe();
-  }, []);
+  }, [profile]);
 
   // Click-outside handler for profile and notifications dropdowns
   useEffect(() => {
@@ -175,8 +179,11 @@ export default function Navbar({ onMenuToggle, language, setLanguage }: NavbarPr
                   <p className="text-xs text-slate-400 truncate">{userEmail || auth.currentUser?.email || 'No email'}</p>
                 </div>
                 <div className="p-2">
-                  <button className="w-full text-left px-3 py-2 text-sm text-slate-300 hover:text-white hover:bg-slate-700 rounded-lg transition-colors flex items-center gap-2">
-                    <User className="w-4 h-4" /> Profile
+                  <button
+                    onClick={() => { setShowProfile(false); setShowProfileModal(true); }}
+                    className="w-full text-left px-3 py-2 text-sm text-slate-300 hover:text-white hover:bg-slate-700 rounded-lg transition-colors flex items-center gap-2"
+                  >
+                    <User className="w-4 h-4" /> View Profile
                   </button>
                   <button 
                     onClick={handleLogout}
@@ -253,6 +260,77 @@ export default function Navbar({ onMenuToggle, language, setLanguage }: NavbarPr
                 className="w-full py-2.5 bg-sky-600 hover:bg-sky-500 text-white rounded-lg font-medium transition-colors"
               >
                 Save Preferences
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Profile Modal */}
+      {showProfileModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200"
+          onClick={(e) => { if (e.target === e.currentTarget) setShowProfileModal(false); }}
+        >
+          <div className="bg-slate-900 border border-slate-700/50 rounded-2xl w-full max-w-sm shadow-2xl animate-in zoom-in-95 duration-200 overflow-hidden">
+            {/* Header */}
+            <div className="relative bg-gradient-to-br from-sky-600/30 to-blue-600/20 px-6 pt-6 pb-10 border-b border-slate-700/50">
+              <button
+                onClick={() => setShowProfileModal(false)}
+                className="absolute top-4 right-4 p-1.5 text-slate-400 hover:text-white hover:bg-slate-700 rounded-lg transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <div className="flex flex-col items-center gap-3">
+                <div className="w-16 h-16 rounded-full bg-gradient-to-br from-sky-500 to-blue-600 flex items-center justify-center text-2xl font-bold text-white shadow-lg shadow-sky-500/30">
+                  {userInitials}
+                </div>
+                <div className="text-center">
+                  <h3 className="text-lg font-bold text-white">{userName}</h3>
+                  <p className="text-sm text-slate-400 mt-0.5">{userEmail}</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Profile Details */}
+            <div className="px-6 py-5 -mt-4">
+              <div className="bg-slate-800/60 rounded-xl border border-slate-700/50 divide-y divide-slate-700/50 overflow-hidden">
+                <div className="flex items-center gap-3 px-4 py-3">
+                  <User className="w-4 h-4 text-sky-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs text-slate-500">Full Name</p>
+                    <p className="text-sm font-medium text-slate-200 truncate">{profile?.full_name || userName}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 px-4 py-3">
+                  <Mail className="w-4 h-4 text-sky-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs text-slate-500">Email</p>
+                    <p className="text-sm font-medium text-slate-200 truncate">{userEmail || "—"}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 px-4 py-3">
+                  <Shield className="w-4 h-4 text-sky-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs text-slate-500">Role</p>
+                    <p className="text-sm font-medium capitalize text-slate-200">{profile?.role || "student"}</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="px-6 pb-5 flex gap-3">
+              <button
+                onClick={() => setShowProfileModal(false)}
+                className="flex-1 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg font-medium transition-colors text-sm border border-slate-700"
+              >
+                Close
+              </button>
+              <button
+                onClick={async () => { setShowProfileModal(false); await handleLogout(); }}
+                className="flex-1 py-2.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 rounded-lg font-medium transition-colors text-sm border border-red-500/20 flex items-center justify-center gap-2"
+              >
+                <LogOut className="w-4 h-4" /> Log Out
               </button>
             </div>
           </div>

@@ -59,7 +59,7 @@ export default function StudentTabs({ language, activeSection }: StudentTabsProp
       </div>
 
       {/* Tab Content */}
-      <div className="flex-1 overflow-hidden">
+      <div className="flex-1 overflow-y-auto">
         <ActiveComponent language={language} />
       </div>
     </div>
